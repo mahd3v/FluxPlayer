@@ -1655,7 +1655,7 @@ private fun SettingsTab(settings: AppSettings, prefs: Prefs, videos: List<VideoI
                         onValueChange = { repo = it },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        placeholder = { Text("mohamadzavare/FluxPlayer", color = CdmColors.TextSecondary) },
+                        placeholder = { Text("mahd3v/FluxPlayer", color = CdmColors.TextSecondary) },
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = accent.primary,

@@ -12,8 +12,8 @@ android {
         applicationId = "com.cdm.player"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.9"
+        versionCode = 11
+        versionName = "2.0"
     }
 
     // ONE fixed signing key for every build (debug + release), committed in

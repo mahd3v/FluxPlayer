@@ -232,11 +232,18 @@ private fun parseTimecode(raw: String): Long {
 
 private fun stripSubtitleTags(text: String): String =
     text.replace(Regex("<[^>]+>"), "")
-        .replace(Regex("\\{[^}]+}"), "")
+        // Android's ICU regex engine rejects a lone unescaped "}" at the end
+        // of a pattern (PatternSyntaxException, index 8) even though desktop
+        // Java accepts it — the closing brace must be escaped too.
+        .replace(Regex("\\{[^}]+\\}"), "")
         .trim()
 
 /** Parse SRT or WebVTT content into cues for custom rendering + sync offset. */
-private fun parseSrtVtt(content: String): List<SubCue> {
+private fun parseSrtVtt(content: String): List<SubCue> =
+    // A malformed subtitle file must never crash playback.
+    runCatching { parseSrtVttOrThrow(content) }.getOrDefault(emptyList())
+
+private fun parseSrtVttOrThrow(content: String): List<SubCue> {
     val cues = mutableListOf<SubCue>()
     val blocks = content.replace("\r\n", "\n").split(Regex("\n\\s*\n"))
     for (block in blocks) {
