@@ -103,8 +103,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -115,7 +115,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -142,9 +141,11 @@ import androidx.media3.ui.PlayerView
 import com.cdm.player.data.AppSettings
 import com.cdm.player.data.PlayRequest
 import com.cdm.player.data.Prefs
+import com.cdm.player.data.SubtitleStyle
 import com.cdm.player.service.PlaybackService
 import com.cdm.player.engine.AudioFx
 import com.cdm.player.engine.CastHelper
+import com.cdm.player.engine.OnlineSubtitle
 import com.cdm.player.engine.SubtitleSearch
 import com.cdm.player.service.PlayerHolder
 import com.cdm.player.ui.theme.CdmColors
@@ -196,14 +197,6 @@ private fun Context.findActivity(): Activity? {
         ctx = ctx.baseContext
     }
     return null
-}
-
-private fun parseSubtitleColor(value: String): Color = when (value.trim()) {
-    "سفید" -> Color.White
-    "زرد" -> Color(0xFFFFEB3B)
-    "سبز" -> Color(0xFF69F0AE)
-    else -> runCatching { Color(android.graphics.Color.parseColor(value.trim())) }
-        .getOrDefault(Color.White)
 }
 
 private fun parseTimecode(raw: String): Long {
@@ -294,9 +287,9 @@ fun PlayerScreen(
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showAudioDialog by remember { mutableStateOf(false) }
-    var showSubtitleDialog by remember { mutableStateOf(false) }
+    var showSubtitlePanel by remember { mutableStateOf(false) }
+    var subtitlePanelTab by remember { mutableIntStateOf(0) }
     var showInfoDialog by remember { mutableStateOf(false) }
-    var showOnlineSubDialog by remember { mutableStateOf(false) }
     var showAudioFxDialog by remember { mutableStateOf(false) }
     var showBookmarksDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
@@ -314,7 +307,23 @@ fun PlayerScreen(
 
     var externalCues by remember { mutableStateOf<List<SubCue>>(emptyList()) }
     var externalSubName by remember { mutableStateOf<String?>(null) }
-    var subtitleOffsetMs by remember { mutableLongStateOf(0L) }
+    var secondaryCues by remember { mutableStateOf<List<SubCue>>(emptyList()) }
+    var secondarySubName by remember { mutableStateOf<String?>(null) }
+    var selectedPrimaryKey by remember { mutableStateOf("") }
+    var selectedSecondaryKey by remember { mutableStateOf("") }
+    // Professional subtitle panel style (same settings as Frame), persisted.
+    var subtitleStyle by remember(settings.subtitleStyle) {
+        mutableStateOf(settings.subtitleStyle)
+    }
+    // Panel subtitle search state.
+    var smartResults by remember { mutableStateOf<List<OnlineSubtitle>>(emptyList()) }
+    var smartLoading by remember { mutableStateOf(false) }
+    var smartError by remember { mutableStateOf("") }
+    var manualResults by remember { mutableStateOf<List<OnlineSubtitle>>(emptyList()) }
+    var manualLoading by remember { mutableStateOf(false) }
+    var manualError by remember { mutableStateOf("") }
+    var downloadingSubKey by remember { mutableStateOf<String?>(null) }
+    var subtitlePanelMessage by remember { mutableStateOf<String?>(null) }
 
     var gestureText by remember { mutableStateOf<String?>(null) }
     var gestureIcon by remember { mutableStateOf<ImageVector?>(null) }
@@ -366,7 +375,15 @@ fun PlayerScreen(
         errorMessage = null
         externalCues = emptyList()
         externalSubName = null
-        subtitleOffsetMs = 0L
+        secondaryCues = emptyList()
+        secondarySubName = null
+        selectedPrimaryKey = ""
+        selectedSecondaryKey = ""
+        smartResults = emptyList()
+        smartError = ""
+        manualResults = emptyList()
+        manualError = ""
+        subtitlePanelMessage = null
         abStartMs = -1L
         abEndMs = -1L
         speed = 1f
@@ -507,9 +524,9 @@ fun PlayerScreen(
     }
 
     // ------------------------------------------------------- auto-hide
-    LaunchedEffect(controlsVisible, controlsTick, isPlaying, locked, scrubbing, showAudioDialog, showSubtitleDialog, showInfoDialog) {
+    LaunchedEffect(controlsVisible, controlsTick, isPlaying, locked, scrubbing, showAudioDialog, showSubtitlePanel, showInfoDialog) {
         if (controlsVisible && isPlaying && !locked && scrubbing == null &&
-            !showAudioDialog && !showSubtitleDialog && !showInfoDialog
+            !showAudioDialog && !showSubtitlePanel && !showInfoDialog
         ) {
             delay(3_000)
             controlsVisible = false
@@ -631,6 +648,7 @@ fun PlayerScreen(
                     } else {
                         externalCues = cues
                         externalSubName = name
+                        selectedPrimaryKey = ""
                         // Custom rendering replaces the embedded text track.
                         player.trackSelectionParameters = player.trackSelectionParameters
                             .buildUpon()
@@ -684,10 +702,10 @@ fun PlayerScreen(
                 val results = SubtitleSearch.search(currentTitle, "fa")
                 val best = results.firstOrNull()
                     ?: throw IllegalStateException("زیرنویس فارسی برای این ویدیو پیدا نشد")
-                SubtitleSearch.download(best, context.cacheDir)
+                best to SubtitleSearch.download(best, context.cacheDir)
             }
             downloadingFaSub = false
-            result.onSuccess { file ->
+            result.onSuccess { (best, file) ->
                 val content = withContext(Dispatchers.IO) {
                     runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
                 }
@@ -696,7 +714,8 @@ fun PlayerScreen(
                     Toast.makeText(context, "زیرنویس فارسی خوانده نشد", Toast.LENGTH_LONG).show()
                 } else {
                     externalCues = cues
-                    externalSubName = file.name
+                    externalSubName = best.fileName
+                    selectedPrimaryKey = best.downloadUrl
                     player.trackSelectionParameters = player.trackSelectionParameters
                         .buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -709,7 +728,83 @@ fun PlayerScreen(
                     e.message ?: "دانلود زیرنویس فارسی ناموفق بود",
                     Toast.LENGTH_LONG,
                 ).show()
-                showOnlineSubDialog = true
+                subtitlePanelTab = 3
+                showSubtitlePanel = true
+            }
+        }
+    }
+
+    // ------------------------------------------------- subtitle panel
+    fun applySubtitleStyle(style: SubtitleStyle) {
+        subtitleStyle = style
+        PlayerHolder.delayProcessor.delayMs = style.audioDelayMs.toInt()
+        scope.launch { prefs.setSubtitleStyle(style) }
+    }
+
+    fun applyExternalCues(cues: List<SubCue>, name: String, secondary: Boolean, key: String) {
+        if (secondary) {
+            secondaryCues = cues
+            secondarySubName = name
+            selectedSecondaryKey = key
+        } else {
+            externalCues = cues
+            externalSubName = name
+            selectedPrimaryKey = key
+            // Custom rendering replaces the embedded text track.
+            player.trackSelectionParameters = player.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+        }
+    }
+
+    fun runSmartSubtitleSearch() {
+        if (smartLoading) return
+        smartLoading = true
+        smartError = ""
+        scope.launch {
+            runCatching { SubtitleSearch.search(currentTitle, "fa,en") }
+                .onSuccess { smartResults = it }
+                .onFailure { smartError = it.message ?: "جست‌وجوی زیرنویس ناموفق بود" }
+            smartLoading = false
+        }
+    }
+
+    fun runManualSubtitleSearch(query: String, languages: String) {
+        if (manualLoading || query.isBlank()) return
+        manualLoading = true
+        manualError = ""
+        scope.launch {
+            runCatching { SubtitleSearch.search(query, languages) }
+                .onSuccess { manualResults = it }
+                .onFailure { manualError = it.message ?: "جست‌وجوی زیرنویس ناموفق بود" }
+            manualLoading = false
+        }
+    }
+
+    fun pickOnlineSubtitle(sub: OnlineSubtitle, secondary: Boolean) {
+        if (downloadingSubKey != null) return
+        downloadingSubKey = "${sub.downloadUrl}:${if (secondary) "secondary" else "primary"}"
+        subtitlePanelMessage = null
+        scope.launch {
+            val result = runCatching {
+                val file = SubtitleSearch.download(sub, context.cacheDir)
+                val content = withContext(Dispatchers.IO) {
+                    runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+                }
+                content?.let { parseSrtVtt(it) }.orEmpty()
+            }
+            downloadingSubKey = null
+            result.onSuccess { cues ->
+                if (cues.isEmpty()) {
+                    subtitlePanelMessage = "زیرنویس دانلودشده خوانده نشد"
+                } else {
+                    applyExternalCues(cues, sub.fileName, secondary, sub.downloadUrl)
+                    subtitlePanelMessage =
+                        if (secondary) "زیرنویس دوم اضافه شد" else "زیرنویس اصلی اضافه شد"
+                }
+            }.onFailure { e ->
+                subtitlePanelMessage = e.message ?: "دانلود زیرنویس ناموفق بود"
             }
         }
     }
@@ -799,39 +894,38 @@ fun PlayerScreen(
                         AspectMode.Ratio169, AspectMode.Ratio43 ->
                             AspectRatioFrameLayout.RESIZE_MODE_FILL
                     }
-                    // Embedded-subtitle style from settings.
+                    // Embedded-subtitle style from the professional panel.
                     view.subtitleView?.let { subtitleView ->
-                        val fg = runCatching {
-                            android.graphics.Color.parseColor(
-                                when (settings.subtitleColor.trim()) {
-                                    "سفید" -> "#FFFFFF"
-                                    "زرد" -> "#FFEB3B"
-                                    "سبز" -> "#69F0AE"
-                                    else -> settings.subtitleColor.trim().ifBlank { "#FFFFFF" }
-                                }
-                            )
-                        }.getOrDefault(android.graphics.Color.WHITE)
-                        val bg = if (settings.subtitleBackground) {
-                            android.graphics.Color.argb(160, 0, 0, 0)
+                        val bg = if (subtitleStyle.backgroundEnabled) {
+                            subtitleStyle.backgroundColor.toArgb()
                         } else {
                             android.graphics.Color.TRANSPARENT
                         }
                         subtitleView.setStyle(
                             CaptionStyleCompat(
-                                fg,
+                                subtitleStyle.textColor.toArgb(),
                                 bg,
                                 android.graphics.Color.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                                if (subtitleStyle.outline) {
+                                    CaptionStyleCompat.EDGE_TYPE_OUTLINE
+                                } else {
+                                    CaptionStyleCompat.EDGE_TYPE_NONE
+                                },
                                 android.graphics.Color.BLACK,
-                                null,
+                                if (subtitleStyle.bold) {
+                                    android.graphics.Typeface.DEFAULT_BOLD
+                                } else {
+                                    android.graphics.Typeface.DEFAULT
+                                },
                             )
                         )
                         subtitleView.setFixedTextSize(
                             TypedValue.COMPLEX_UNIT_SP,
-                            settings.subtitleSizeSp.toFloat(),
+                            subtitleStyle.effectiveTextSize,
                         )
                         subtitleView.setBottomPaddingFraction(
-                            (settings.subtitleBottomPaddingDp / 600f).coerceIn(0f, 0.4f)
+                            if (subtitleStyle.primaryAtTop) 0.78f
+                            else (subtitleStyle.bottomDistance / 600f).coerceIn(0f, 0.4f)
                         )
                     }
                 },
@@ -950,35 +1044,47 @@ fun PlayerScreen(
             }
         }
 
-        // Custom external subtitle (SRT/VTT) with sync offset
-        if (externalCues.isNotEmpty()) {
-            val t = positionMs - subtitleOffsetMs
-            val cue = externalCues.firstOrNull { t in it.startMs..it.endMs }
-            if (cue != null) {
+        // Custom external subtitles (SRT/VTT), primary + secondary,
+        // rendered with the professional panel style and placement.
+        if (externalCues.isNotEmpty() || secondaryCues.isNotEmpty()) {
+            val t = positionMs - subtitleStyle.subtitleDelayMs
+            val primaryCue = externalCues.firstOrNull { t in it.startMs..it.endMs }
+            val secondaryCue = secondaryCues.firstOrNull { t in it.startMs..it.endMs }
+            val sameSide = subtitleStyle.primaryAtTop == subtitleStyle.secondaryAtTop
+            if (secondaryCue != null) {
+                val atTop = subtitleStyle.secondaryAtTop
                 Box(
-                    Modifier.fillMaxSize()
-                        .padding(
-                            start = 24.dp,
-                            end = 24.dp,
-                            bottom = (settings.subtitleBottomPaddingDp + 28).dp,
-                        ),
-                    contentAlignment = Alignment.BottomCenter,
+                    Modifier.fillMaxSize().padding(
+                        start = 24.dp, end = 24.dp,
+                        top = if (atTop) {
+                            (subtitleStyle.topDistance +
+                                if (sameSide) 52f else 0f).dp
+                        } else 0.dp,
+                        bottom = if (!atTop) {
+                            (subtitleStyle.bottomDistance + 28f +
+                                if (sameSide) 52f else 0f).dp
+                        } else 0.dp,
+                    ),
+                    contentAlignment = if (atTop) Alignment.TopCenter
+                        else Alignment.BottomCenter,
                 ) {
-                    Text(
-                        cue.text,
-                        color = parseSubtitleColor(settings.subtitleColor),
-                        fontSize = settings.subtitleSizeSp.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        style = TextStyle(
-                            shadow = Shadow(Color.Black, Offset(1.5f, 1.5f), 4f)
-                        ),
-                        modifier = if (settings.subtitleBackground) {
-                            Modifier.clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.62f))
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        } else Modifier,
-                    )
+                    StyledSubtitleText(secondaryCue.text, subtitleStyle)
+                }
+            }
+            if (primaryCue != null) {
+                val atTop = subtitleStyle.primaryAtTop
+                Box(
+                    Modifier.fillMaxSize().padding(
+                        start = 24.dp, end = 24.dp,
+                        top = if (atTop) subtitleStyle.topDistance.dp else 0.dp,
+                        bottom = if (!atTop) {
+                            (subtitleStyle.bottomDistance + 28f).dp
+                        } else 0.dp,
+                    ),
+                    contentAlignment = if (atTop) Alignment.TopCenter
+                        else Alignment.BottomCenter,
+                ) {
+                    StyledSubtitleText(primaryCue.text, subtitleStyle)
                 }
             }
         }
@@ -1191,7 +1297,11 @@ fun PlayerScreen(
                             DropdownMenuItem(
                                 text = { Text("جستجوی دستی زیرنویس") },
                                 leadingIcon = { Icon(Icons.Filled.Subtitles, contentDescription = null) },
-                                onClick = { showMoreMenu = false; showOnlineSubDialog = true },
+                                onClick = {
+                                showMoreMenu = false
+                                subtitlePanelTab = 3
+                                showSubtitlePanel = true
+                            },
                             )
                             DropdownMenuItem(
                                 text = { Text(if (nightMode) "خاموش کردن حالت شب" else "حالت شب محافظ چشم") },
@@ -1473,11 +1583,14 @@ fun PlayerScreen(
                         Text("صدا", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IconButton(onClick = { showSubtitleDialog = true }) {
+                        IconButton(onClick = {
+                            subtitlePanelTab = 0
+                            showSubtitlePanel = true
+                        }) {
                             Icon(
                                 Icons.Filled.Subtitles,
                                 contentDescription = "زیرنویس",
-                                tint = if (externalSubName != null) accent.primary else Color.White,
+                                tint = if (externalSubName != null || secondarySubName != null) accent.primary else Color.White,
                             )
                         }
                         Text("زیرنویس", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall)
@@ -1533,46 +1646,84 @@ fun PlayerScreen(
             onDismiss = { showAudioDialog = false },
         )
     }
-    if (showSubtitleDialog) {
-        SubtitleDialog(
-            player = player,
-            externalSubName = externalSubName,
-            offsetMs = subtitleOffsetMs,
-            onOffsetChange = { subtitleOffsetMs = it },
-            onPickExternal = {
-                showSubtitleDialog = false
-                subtitlePicker.launch(arrayOf("*/*"))
-            },
-            onExternalCleared = {
+    if (showSubtitlePanel) {
+        val textGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        val trackOptions = buildList {
+            add(SubtitleTrackOption(
+                label = "خاموش",
+                selected = externalSubName == null && textGroups.none { it.isSelected },
+            ) {
                 externalCues = emptyList()
                 externalSubName = null
-            },
-            onDismiss = { showSubtitleDialog = false },
-        )
-    }
-    if (showOnlineSubDialog) {
-        OnlineSubtitleDialog(
-            videoTitle = currentTitle,
-            onSubtitleFile = { file ->
-                scope.launch {
-                    val content = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
-                    }
-                    val cues = content?.let { parseSrtVtt(it) }.orEmpty()
-                    if (cues.isEmpty()) {
-                        Toast.makeText(context, "زیرنویس دانلودشده خوانده نشد", Toast.LENGTH_LONG).show()
-                    } else {
-                        externalCues = cues
-                        externalSubName = file.name
+                selectedPrimaryKey = ""
+                player.trackSelectionParameters = player.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            })
+            textGroups.forEach { group ->
+                for (i in 0 until group.length) {
+                    val format = group.getTrackFormat(i)
+                    val label = format.label
+                        ?: format.language?.let { "زیرنویس داخلی: $it" }
+                        ?: "زیرنویس داخلی"
+                    add(SubtitleTrackOption(
+                        label = label,
+                        selected = externalSubName == null && group.isTrackSelected(i),
+                    ) {
+                        externalCues = emptyList()
+                        externalSubName = null
+                        selectedPrimaryKey = ""
                         player.trackSelectionParameters = player.trackSelectionParameters
                             .buildUpon()
-                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(
+                                TrackSelectionOverride(group.mediaTrackGroup, i)
+                            )
                             .build()
-                        Toast.makeText(context, "زیرنویس اضافه شد", Toast.LENGTH_SHORT).show()
-                    }
+                    })
                 }
+            }
+            externalSubName?.let { name ->
+                add(SubtitleTrackOption(label = name, selected = true) { })
+            }
+        }
+        SubtitleSettingsPanel(
+            style = subtitleStyle,
+            onStyleChange = { applySubtitleStyle(it) },
+            aspectLabels = AspectMode.entries.map { it.label },
+            aspectIdx = AspectMode.entries.indexOf(aspectMode),
+            onAspectChange = { aspectMode = AspectMode.entries[it] },
+            trackOptions = trackOptions,
+            secondaryLabel = secondarySubName ?: "",
+            onClearSecondary = {
+                secondaryCues = emptyList()
+                secondarySubName = null
+                selectedSecondaryKey = ""
             },
-            onDismiss = { showOnlineSubDialog = false },
+            onPickExternalFile = {
+                showSubtitlePanel = false
+                subtitlePicker.launch(arrayOf("*/*"))
+            },
+            smartInfo = "جست‌وجوی هوشمند برای: ${SubtitleSearch.cleanQuery(currentTitle)}",
+            smartResults = smartResults,
+            smartLoading = smartLoading,
+            smartError = smartError,
+            onSmartSearch = { runSmartSubtitleSearch() },
+            manualInitialQuery = SubtitleSearch.cleanQuery(currentTitle),
+            manualResults = manualResults,
+            manualLoading = manualLoading,
+            manualError = manualError,
+            onManualSearch = { query, languages ->
+                runManualSubtitleSearch(query, languages)
+            },
+            selectedPrimaryKey = selectedPrimaryKey,
+            selectedSecondaryKey = selectedSecondaryKey,
+            downloadingKey = downloadingSubKey,
+            message = subtitlePanelMessage,
+            onPickSubtitle = { sub, secondary -> pickOnlineSubtitle(sub, secondary) },
+            initialTab = subtitlePanelTab,
+            onClose = { showSubtitlePanel = false },
         )
     }
     if (showAudioFxDialog) {
@@ -1908,125 +2059,6 @@ private fun TrackRow(label: String, selected: Boolean, onClick: () -> Unit) {
             Icon(Icons.Filled.Check, contentDescription = null, tint = accent.primary)
         }
     }
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun SubtitleDialog(
-    player: ExoPlayer,
-    externalSubName: String?,
-    offsetMs: Long,
-    onOffsetChange: (Long) -> Unit,
-    onPickExternal: () -> Unit,
-    onExternalCleared: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val accent = LocalAccent.current
-    val groups = remember {
-        player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("زیرنویس", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                TrackRow(label = "خاموش", selected = externalSubName == null && groups.none { it.isSelected }) {
-                    onExternalCleared()
-                    player.trackSelectionParameters = player.trackSelectionParameters
-                        .buildUpon()
-                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                        .build()
-                    onDismiss()
-                }
-                groups.forEach { group ->
-                    for (i in 0 until group.length) {
-                        val format = group.getTrackFormat(i)
-                        val label = format.label
-                            ?: format.language?.let { "زیرنویس داخلی: $it" }
-                            ?: "زیرنویس داخلی"
-                        TrackRow(
-                            label = label,
-                            selected = externalSubName == null && group.isTrackSelected(i),
-                        ) {
-                            onExternalCleared()
-                            player.trackSelectionParameters = player.trackSelectionParameters
-                                .buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                .setOverrideForType(
-                                    TrackSelectionOverride(group.mediaTrackGroup, i)
-                                )
-                                .build()
-                            onDismiss()
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(CdmColors.SurfaceRaised)
-                        .border(1.dp, CdmColors.CardBorder, RoundedCornerShape(12.dp))
-                        .clickable { onPickExternal() }
-                        .padding(horizontal = 12.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Filled.Subtitles, contentDescription = null, tint = accent.primary)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            externalSubName ?: "افزودن زیرنویس خارجی…",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            "فایل SRT یا VTT یا ASS",
-                            color = CdmColors.TextSecondary,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                    if (externalSubName != null) {
-                        Icon(Icons.Filled.Check, contentDescription = null, tint = accent.primary)
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-                Text("همگام‌سازی زیرنویس خارجی", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "اگر زیرنویس جلو یا عقب است، با این دکمه‌ها تنظیمش کنید (برای SRT/VTT).",
-                    color = CdmColors.TextSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = { onOffsetChange(offsetMs - 100L) }) {
-                        Text("−${faNum("100")}ms")
-                    }
-                    Text(
-                        "${if (offsetMs > 0) "+" else ""}${faNum(offsetMs.toString())}ms",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = accent.primary,
-                    )
-                    TextButton(onClick = { onOffsetChange(offsetMs + 100L) }) {
-                        Text("+${faNum("100")}ms")
-                    }
-                }
-                if (offsetMs != 0L) {
-                    TextButton(onClick = { onOffsetChange(0L) }) { Text("بازنشانی همگام‌سازی") }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("بستن") }
-        },
-    )
 }
 
 @Composable

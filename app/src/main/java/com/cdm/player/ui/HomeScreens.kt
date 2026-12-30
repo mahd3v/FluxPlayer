@@ -1322,21 +1322,24 @@ private fun SettingsTab(settings: AppSettings, prefs: Prefs, videos: List<VideoI
     val scope = rememberCoroutineScope()
     val accent = LocalAccent.current
 
-    var subtitleSize by remember(settings.subtitleSizeSp) {
-        mutableStateOf(settings.subtitleSizeSp.toFloat())
+    var subtitleSize by remember(settings.subtitleStyle.textSize) {
+        mutableStateOf(settings.subtitleStyle.textSize)
     }
-    var subtitleBottom by remember(settings.subtitleBottomPaddingDp) {
-        mutableStateOf(settings.subtitleBottomPaddingDp.toFloat())
+    var subtitleBottom by remember(settings.subtitleStyle.bottomDistance) {
+        mutableStateOf(settings.subtitleStyle.bottomDistance)
     }
     var repoDialog by remember { mutableStateOf(false) }
     var privateDialog by remember { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
 
+    // Same text colours as the professional subtitle panel (indices).
     val subtitleColors = listOf(
-        "سفید" to "#FFFFFF",
-        "زرد" to "#FFEB3B",
-        "سبز" to "#69F0AE",
+        "سفید" to 0,
+        "زرد" to 1,
+        "آبی" to 2,
+        "سبز" to 3,
+        "قرمز" to 4,
     )
 
     LazyColumn(
@@ -1471,7 +1474,11 @@ private fun SettingsTab(settings: AppSettings, prefs: Prefs, videos: List<VideoI
                         value = subtitleSize,
                         onValueChange = { subtitleSize = it },
                         onValueChangeFinished = {
-                            scope.launch { prefs.setSubtitleSize(subtitleSize.toInt()) }
+                            scope.launch {
+                                prefs.setSubtitleStyle(
+                                    settings.subtitleStyle.copy(textSize = subtitleSize)
+                                )
+                            }
                         },
                         valueRange = 12f..34f,
                         colors = SliderDefaults.colors(
@@ -1484,11 +1491,9 @@ private fun SettingsTab(settings: AppSettings, prefs: Prefs, videos: List<VideoI
                     Text("رنگ متن", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(9.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        subtitleColors.forEach { (label, hex) ->
-                            val selected = settings.subtitleColor.equals(hex, ignoreCase = true)
-                            val color = runCatching {
-                                Color(android.graphics.Color.parseColor(hex))
-                            }.getOrDefault(Color.White)
+                        subtitleColors.forEach { (label, colorIndex) ->
+                            val selected = settings.subtitleStyle.textColorIndex == colorIndex
+                            val color = com.cdm.player.data.SubtitleTextColors[colorIndex]
                             Row(
                                 Modifier.clip(RoundedCornerShape(13.dp))
                                     .background(CdmColors.SurfaceRaised)
@@ -1497,7 +1502,15 @@ private fun SettingsTab(settings: AppSettings, prefs: Prefs, videos: List<VideoI
                                         if (selected) accent.primary else CdmColors.CardBorder,
                                         RoundedCornerShape(13.dp),
                                     )
-                                    .clickable { scope.launch { prefs.setSubtitleColor(hex) } }
+                                    .clickable {
+                                    scope.launch {
+                                        prefs.setSubtitleStyle(
+                                            settings.subtitleStyle.copy(
+                                                textColorIndex = colorIndex
+                                            )
+                                        )
+                                    }
+                                }
                                     .padding(horizontal = 13.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1510,9 +1523,15 @@ private fun SettingsTab(settings: AppSettings, prefs: Prefs, videos: List<VideoI
                     ToggleRow(
                         title = "پس‌زمینه زیرنویس",
                         desc = "نوار تیره پشت متن زیرنویس",
-                        checked = settings.subtitleBackground,
+                        checked = settings.subtitleStyle.backgroundEnabled,
                         icon = Icons.Filled.Movie,
-                    ) { value -> scope.launch { prefs.setSubtitleBackground(value) } }
+                    ) { value ->
+                        scope.launch {
+                            prefs.setSubtitleStyle(
+                                settings.subtitleStyle.copy(backgroundEnabled = value)
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("فاصله از پایین صفحه", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         Text(faNum(subtitleBottom.toInt().toString()), color = accent.primary, fontWeight = FontWeight.Bold)
@@ -1521,9 +1540,13 @@ private fun SettingsTab(settings: AppSettings, prefs: Prefs, videos: List<VideoI
                         value = subtitleBottom,
                         onValueChange = { subtitleBottom = it },
                         onValueChangeFinished = {
-                            scope.launch { prefs.setSubtitleBottom(subtitleBottom.toInt()) }
+                            scope.launch {
+                                prefs.setSubtitleStyle(
+                                    settings.subtitleStyle.copy(bottomDistance = subtitleBottom)
+                                )
+                            }
                         },
-                        valueRange = 0f..140f,
+                        valueRange = 0f..120f,
                         colors = SliderDefaults.colors(
                             thumbColor = accent.primary,
                             activeTrackColor = accent.primary,

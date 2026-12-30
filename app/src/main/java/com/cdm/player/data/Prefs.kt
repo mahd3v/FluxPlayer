@@ -3,7 +3,9 @@ package com.cdm.player.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -17,10 +19,7 @@ data class AppSettings(
     val accent: String = "silver",
     val resumeEnabled: Boolean = true,
     val gesturesEnabled: Boolean = true,
-    val subtitleSizeSp: Int = 18,
-    val subtitleColor: String = "#FFFFFF",
-    val subtitleBackground: Boolean = true,
-    val subtitleBottomPaddingDp: Int = 24,
+    val subtitleStyle: SubtitleStyle = SubtitleStyle(),
     val autoUpdateCheck: Boolean = true,
     val updateRepo: String = "mahd3v/FluxPlayer",
     val backgroundPlay: Boolean = false,
@@ -40,10 +39,27 @@ class Prefs(private val context: Context) {
         val accent = stringPreferencesKey("accent")
         val resume = booleanPreferencesKey("resume")
         val gestures = booleanPreferencesKey("gestures")
+        // Legacy subtitle keys (pre-panel); read once for migration.
         val subSize = intPreferencesKey("sub_size")
         val subColor = stringPreferencesKey("sub_color")
         val subBg = booleanPreferencesKey("sub_bg")
         val subBottom = intPreferencesKey("sub_bottom")
+        // Professional subtitle panel (same settings as Frame).
+        val subTextSize = floatPreferencesKey("sub_text_size")
+        val subScale = floatPreferencesKey("sub_scale")
+        val subTextColor = intPreferencesKey("sub_text_color")
+        val subBgEnabled = booleanPreferencesKey("sub_bg_enabled")
+        val subBgColor = intPreferencesKey("sub_bg_color")
+        val subBgTransparency = floatPreferencesKey("sub_bg_transparency")
+        val subBold = booleanPreferencesKey("sub_bold")
+        val subOutline = booleanPreferencesKey("sub_outline")
+        val subShadow = booleanPreferencesKey("sub_shadow")
+        val subSoftFade = booleanPreferencesKey("sub_soft_fade")
+        val subOutlineWidth = floatPreferencesKey("sub_outline_width")
+        val subPosition = intPreferencesKey("sub_position")
+        val subBottomDistance = floatPreferencesKey("sub_bottom_distance")
+        val subTopDistance = floatPreferencesKey("sub_top_distance")
+        val subDelayMs = longPreferencesKey("sub_delay_ms")
         val autoUpdate = booleanPreferencesKey("auto_update")
         val updateRepo = stringPreferencesKey("update_repo")
         val backgroundPlay = booleanPreferencesKey("background_play")
@@ -68,10 +84,33 @@ class Prefs(private val context: Context) {
             accent = p[Keys.accent] ?: "silver",
             resumeEnabled = p[Keys.resume] ?: true,
             gesturesEnabled = p[Keys.gestures] ?: true,
-            subtitleSizeSp = p[Keys.subSize] ?: 18,
-            subtitleColor = p[Keys.subColor] ?: "#FFFFFF",
-            subtitleBackground = p[Keys.subBg] ?: true,
-            subtitleBottomPaddingDp = p[Keys.subBottom] ?: 24,
+            subtitleStyle = SubtitleStyle(
+                // Fall back to the legacy single-value settings so an
+                // existing install keeps its size/colour/background.
+                textSize = p[Keys.subTextSize] ?: (p[Keys.subSize]?.toFloat() ?: 20f),
+                scalePercent = p[Keys.subScale] ?: 100f,
+                textColorIndex = p[Keys.subTextColor] ?: when (
+                    p[Keys.subColor]?.trim()?.uppercase()
+                ) {
+                    "#FFEB3B", "زرد" -> 1
+                    "#69F0AE", "سبز" -> 3
+                    else -> 0
+                },
+                backgroundEnabled = p[Keys.subBgEnabled] ?: (p[Keys.subBg] ?: false),
+                backgroundColorIndex = p[Keys.subBgColor] ?: 0,
+                backgroundTransparency = p[Keys.subBgTransparency] ?: 0f,
+                bold = p[Keys.subBold] ?: true,
+                outline = p[Keys.subOutline] ?: true,
+                shadow = p[Keys.subShadow] ?: true,
+                softFade = p[Keys.subSoftFade] ?: true,
+                outlineWidth = p[Keys.subOutlineWidth] ?: 2.4f,
+                positionMode = p[Keys.subPosition] ?: 0,
+                bottomDistance = p[Keys.subBottomDistance]
+                    ?: (p[Keys.subBottom]?.toFloat() ?: 28f),
+                topDistance = p[Keys.subTopDistance] ?: 22f,
+                subtitleDelayMs = p[Keys.subDelayMs] ?: 0L,
+                audioDelayMs = (p[Keys.audioDelay] ?: 0).toLong(),
+            ).sanitized(),
             autoUpdateCheck = p[Keys.autoUpdate] ?: true,
             // Installs that still hold an old default repo (CDM Player era
             // or the previous GitHub owner) are migrated to the current
@@ -94,15 +133,32 @@ class Prefs(private val context: Context) {
     suspend fun setAccent(v: String) = edit { it[Keys.accent] = v }
     suspend fun setResume(v: Boolean) = edit { it[Keys.resume] = v }
     suspend fun setGestures(v: Boolean) = edit { it[Keys.gestures] = v }
-    suspend fun setSubtitleSize(v: Int) = edit { it[Keys.subSize] = v }
-    suspend fun setSubtitleColor(v: String) = edit { it[Keys.subColor] = v }
-    suspend fun setSubtitleBackground(v: Boolean) = edit { it[Keys.subBg] = v }
-    suspend fun setSubtitleBottom(v: Int) = edit { it[Keys.subBottom] = v }
+    suspend fun setSubtitleStyle(style: SubtitleStyle) {
+        val s = style.sanitized()
+        edit {
+            it[Keys.subTextSize] = s.textSize
+            it[Keys.subScale] = s.scalePercent
+            it[Keys.subTextColor] = s.textColorIndex
+            it[Keys.subBgEnabled] = s.backgroundEnabled
+            it[Keys.subBgColor] = s.backgroundColorIndex
+            it[Keys.subBgTransparency] = s.backgroundTransparency
+            it[Keys.subBold] = s.bold
+            it[Keys.subOutline] = s.outline
+            it[Keys.subShadow] = s.shadow
+            it[Keys.subSoftFade] = s.softFade
+            it[Keys.subOutlineWidth] = s.outlineWidth
+            it[Keys.subPosition] = s.positionMode
+            it[Keys.subBottomDistance] = s.bottomDistance
+            it[Keys.subTopDistance] = s.topDistance
+            it[Keys.subDelayMs] = s.subtitleDelayMs
+            it[Keys.audioDelay] = s.audioDelayMs.toInt()
+        }
+    }
     suspend fun setAutoUpdate(v: Boolean) = edit { it[Keys.autoUpdate] = v }
     suspend fun setUpdateRepo(v: String) = edit { it[Keys.updateRepo] = v }
     suspend fun setBackgroundPlay(v: Boolean) = edit { it[Keys.backgroundPlay] = v }
     suspend fun setVolumeBoost(v: Int) = edit { it[Keys.boost] = v.coerceIn(100, 200) }
-    suspend fun setAudioDelay(v: Int) = edit { it[Keys.audioDelay] = v.coerceIn(-2000, 2000) }
+    suspend fun setAudioDelay(v: Int) = edit { it[Keys.audioDelay] = v.coerceIn(-5000, 5000) }
     suspend fun setEqualizerEnabled(v: Boolean) = edit { it[Keys.eqEnabled] = v }
     suspend fun setEqualizerPreset(v: String) = edit { it[Keys.eqPreset] = v }
     suspend fun setGridView(v: Boolean) = edit { it[Keys.gridView] = v }

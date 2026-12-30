@@ -39,7 +39,7 @@ class DelayAudioProcessor : BaseAudioProcessor() {
         } else {
             val bytesPerMs = inputAudioFormat.sampleRate *
                 inputAudioFormat.channelCount * bytesPerSample / 1000
-            ring = ByteArray((bytesPerMs * 2000).coerceAtLeast(1))
+            ring = ByteArray((bytesPerMs * 5000).coerceAtLeast(1))
         }
         writePos = 0
         filled = 0
@@ -80,7 +80,7 @@ class DelayAudioProcessor : BaseAudioProcessor() {
         val bytesPerMs = format.sampleRate * format.channelCount * bytesPerSample / 1000
         // Keep frame alignment (whole samples across channels).
         val frame = (format.channelCount * bytesPerSample).coerceAtLeast(1)
-        return (bytesPerMs * delayMs.coerceAtMost(2000) / frame) * frame
+        return (bytesPerMs * delayMs.coerceAtMost(5000) / frame) * frame
     }
 
     override fun onFlush() {

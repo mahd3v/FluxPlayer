@@ -1,7 +1,5 @@
 package com.cdm.player.ui
 
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -52,135 +50,11 @@ import com.cdm.player.data.AppSettings
 import com.cdm.player.data.Bookmark
 import com.cdm.player.data.Prefs
 import com.cdm.player.engine.AudioFx
-import com.cdm.player.engine.OnlineSubtitle
-import com.cdm.player.engine.SubtitleSearch
 import com.cdm.player.engine.TrimGif
 import com.cdm.player.ui.theme.CdmColors
 import com.cdm.player.ui.theme.LocalAccent
 import java.io.File
 import kotlinx.coroutines.launch
-
-@Composable
-fun OnlineSubtitleDialog(
-    videoTitle: String,
-    onSubtitleFile: (File) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val accent = LocalAccent.current
-    var language by remember { mutableStateOf("fa") }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var results by remember { mutableStateOf<List<OnlineSubtitle>>(emptyList()) }
-    var downloading by remember { mutableStateOf<String?>(null) }
-
-    fun search() {
-        loading = true
-        error = null
-        scope.launch {
-            runCatching { SubtitleSearch.search(videoTitle, language) }
-                .onSuccess {
-                    results = it
-                    if (it.isEmpty()) error = "زیرنویسی پیدا نشد؛ زبان دیگر را امتحان کنید."
-                }
-                .onFailure { error = it.message ?: "جستجوی زیرنویس ناموفق بود" }
-            loading = false
-        }
-    }
-
-    LaunchedEffect(Unit) { search() }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("دانلود زیرنویس", fontWeight = FontWeight.Bold) },
-        text = {
-            Column {
-                Text(
-                    "جستجو برای: ${SubtitleSearch.cleanQuery(videoTitle)}",
-                    color = CdmColors.TextSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    listOf("fa" to "فارسی", "en" to "انگلیسی").forEach { (code, label) ->
-                        TextButton(onClick = {
-                            language = code
-                            search()
-                        }) {
-                            Text(
-                                label,
-                                color = if (language == code) accent.primary else CdmColors.TextSecondary,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { search() }) { Text("جستجوی دوباره") }
-                }
-                if (loading) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                        horizontalArrangement = Arrangement.Center,
-                    ) { CircularProgressIndicator(color = accent.primary) }
-                }
-                error?.let {
-                    Text(it, color = CdmColors.Danger, style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse(SubtitleSearch.manualSearchUrl(videoTitle, language)),
-                                )
-                            )
-                        }
-                    }) { Text("جستجوی دستی در OpenSubtitles") }
-                }
-                LazyColumn(Modifier.heightIn(max = 340.dp)) {
-                    items(results, key = { it.downloadUrl }) { sub ->
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .clickable(enabled = downloading == null) {
-                                    downloading = sub.downloadUrl
-                                    scope.launch {
-                                        runCatching {
-                                            SubtitleSearch.download(sub, context.cacheDir)
-                                        }.onSuccess { file ->
-                                            onSubtitleFile(file)
-                                            onDismiss()
-                                        }.onFailure { e ->
-                                            Toast.makeText(
-                                                context,
-                                                e.message ?: "دانلود زیرنویس ناموفق بود",
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
-                                        downloading = null
-                                    }
-                                }
-                                .padding(vertical = 10.dp),
-                        ) {
-                            Text(
-                                sub.fileName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                if (downloading == sub.downloadUrl) "در حال دانلود…"
-                                else "${faNum(sub.downloads)} دانلود",
-                                color = CdmColors.TextSecondary,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("بستن") } },
-    )
-}
 
 @Composable
 fun AudioFxDialog(

@@ -33,8 +33,26 @@ object SubtitleSearch {
         return q.replace(Regex("\\s+"), " ").trim()
     }
 
-    /** language: "fa" or "en" */
-    suspend fun search(title: String, language: String): List<OnlineSubtitle> =
+    /**
+     * language: "fa", "en" or "fa,en" (both, merged and ranked by
+     * downloads — the panel's smart/manual search).
+     */
+    suspend fun search(title: String, language: String): List<OnlineSubtitle> {
+        val languages = language.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        if (languages.size <= 1) return searchOne(title, languages.firstOrNull() ?: "fa")
+        val merged = mutableListOf<OnlineSubtitle>()
+        var lastError: Throwable? = null
+        for (lang in languages) {
+            runCatching { searchOne(title, lang) }
+                .onSuccess { merged += it }
+                .onFailure { lastError = it }
+        }
+        if (merged.isEmpty() && lastError != null) throw lastError
+        return merged.distinctBy { it.downloadUrl }
+            .sortedByDescending { it.downloads }.take(40)
+    }
+
+    private suspend fun searchOne(title: String, language: String): List<OnlineSubtitle> =
         withContext(Dispatchers.IO) {
             val query = cleanQuery(title)
             require(query.isNotBlank()) { "نام ویدیو برای جستجوی زیرنویس مناسب نیست" }
@@ -76,12 +94,20 @@ object SubtitleSearch {
             }
         }
 
-    /** Download (gzip) SRT into cache dir; returns the file. */
+    /**
+     * Download (gzip) SRT into cache dir; returns the file. A subtitle
+     * already downloaded before is reused from cache instead of being
+     * fetched again.
+     */
     suspend fun download(subtitle: OnlineSubtitle, cacheDir: File): File =
         withContext(Dispatchers.IO) {
             val dir = File(cacheDir, "subtitles").apply { mkdirs() }
             val safeName = subtitle.fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            val target = File(dir, safeName)
+            val target = File(
+                dir,
+                "${subtitle.downloadUrl.hashCode().toUInt().toString(16)}-$safeName",
+            )
+            if (target.isFile && target.length() > 0L) return@withContext target
             val conn = (URL(subtitle.downloadUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15_000
                 readTimeout = 30_000
